@@ -26,19 +26,26 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 <html lang="sl">
 <head>
     <meta charset="UTF-8">
-    <title>Prijava</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Prijava – Skupinski stroški</title>
     <link rel="stylesheet" href="style.css">
 </head>
-<body>
-    <div class="kontejner">
+<body class="avtentikacija-stran">
+    <main class="kontejner">
+        <h1>Skupinski stroški</h1>
         <h2>Prijava</h2>
-        <?php if ($napaka) echo "<p class='napaka'>$napaka</p>"; ?>
+        <?php if ($napaka): ?>
+            <p class="napaka"><?= htmlspecialchars($napaka, ENT_QUOTES, 'UTF-8') ?></p>
+        <?php endif; ?>
         <form method="POST">
             <input type="email" name="email" placeholder="E-pošta" required>
             <input type="password" name="geslo" placeholder="Geslo" required>
-            <button type="submit">Prijava</button>
+            <button type="submit" class="gumb gumb-primarni gumb-poln">Prijava</button>
         </form>
-        <p>Nimaš računa? <a href="registracija.php">Registriraj se</a></p>
-    </div>
+        <div class="kontejner-noga">
+            <p class="podnaslov">Nimaš računa?</p>
+            <a href="registracija.php" class="gumb gumb-sekundarni gumb-poln">Registriraj se</a>
+        </div>
+    </main>
 </body>
 </html>
