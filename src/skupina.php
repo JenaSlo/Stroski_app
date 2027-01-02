@@ -174,7 +174,82 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// READ: pridobi vse stroške skupine
+// Pridobi VSE stroške skupine za točen izračun povzetka in bilance
+$stmt = $pdo->prepare(
+    "SELECT placnik_id, znesek
+     FROM Strosek
+     WHERE skupina_id = :sid"
+);
+$stmt->execute(['sid' => $skupina_id]);
+$vsi_stroski = $stmt->fetchAll();
+
+// Osnovni izračun skupnih stroškov in bilance po članih
+$skupni_znesek = 0.0;
+$placano_po_clanu = [];
+foreach ($clani as $c) {
+    $placano_po_clanu[(int) $c['id']] = 0.0;
+}
+foreach ($vsi_stroski as $vs) {
+    $znesek = (float) $vs['znesek'];
+    $skupni_znesek += $znesek;
+    $pid = (int) $vs['placnik_id'];
+    if (!isset($placano_po_clanu[$pid])) {
+        $placano_po_clanu[$pid] = 0.0;
+    }
+    $placano_po_clanu[$pid] += $znesek;
+}
+$stevilo_vseh_stroskov = count($vsi_stroski);
+$stevilo_clanov = count($clani);
+$delez_na_clana = $stevilo_clanov > 0 ? $skupni_znesek / $stevilo_clanov : 0.0;
+
+// Iskanje, filtriranje in sortiranje stroškov (GET parametri + whitelist)
+$iskanje = trim($_GET['iskanje'] ?? '');
+$filter_kategorija = filter_input(INPUT_GET, 'kategorija', FILTER_VALIDATE_INT) ?: 0;
+if ($filter_kategorija && !in_array($filter_kategorija, $kategorije_idji, true)) {
+    $filter_kategorija = 0;
+}
+$filter_placnik = filter_input(INPUT_GET, 'placnik', FILTER_VALIDATE_INT) ?: 0;
+if ($filter_placnik && !in_array($filter_placnik, $clani_idji, true)) {
+    $filter_placnik = 0;
+}
+
+$sort_dovoljeni = [
+    'datum' => 'st.datum',
+    'naziv' => 'st.naziv',
+    'kategorija' => 'k.naziv',
+    'placnik' => 'u.ime',
+    'znesek' => 'st.znesek'
+];
+$sort_kljuc = $_GET['sort'] ?? 'datum';
+if (!array_key_exists($sort_kljuc, $sort_dovoljeni)) {
+    $sort_kljuc = 'datum';
+}
+$smer = strtolower($_GET['smer'] ?? 'desc') === 'asc' ? 'asc' : 'desc';
+$sql_sort = $sort_dovoljeni[$sort_kljuc];
+$sql_smer = $smer === 'asc' ? 'ASC' : 'DESC';
+
+$pogoji = ['st.skupina_id = :sid'];
+$parametri = ['sid' => $skupina_id];
+
+if ($iskanje !== '') {
+    $vzorec = '%' . $iskanje . '%';
+    $pogoji[] = "(st.naziv ILIKE :iskanje_naziv OR k.naziv ILIKE :iskanje_kategorija OR (u.ime || ' ' || u.priimek) ILIKE :iskanje_placnik)";
+    $parametri['iskanje_naziv'] = $vzorec;
+    $parametri['iskanje_kategorija'] = $vzorec;
+    $parametri['iskanje_placnik'] = $vzorec;
+}
+if ($filter_kategorija > 0) {
+    $pogoji[] = 'st.kategorija_id = :filter_kid';
+    $parametri['filter_kid'] = $filter_kategorija;
+}
+if ($filter_placnik > 0) {
+    $pogoji[] = 'st.placnik_id = :filter_pid';
+    $parametri['filter_pid'] = $filter_placnik;
+}
+
+$where_sql = implode(' AND ', $pogoji);
+
+// READ: pridobi filtrirane in sortirane stroške skupine
 $stmt = $pdo->prepare(
     "SELECT
         st.id,
@@ -188,29 +263,44 @@ $stmt = $pdo->prepare(
      FROM Strosek st
      INNER JOIN Uporabnik u ON u.id = st.placnik_id
      INNER JOIN Kategorija k ON k.id = st.kategorija_id
-     WHERE st.skupina_id = :sid
-     ORDER BY st.datum DESC, st.id DESC"
+     WHERE $where_sql
+     ORDER BY $sql_sort $sql_smer, st.id DESC"
 );
-$stmt->execute(['sid' => $skupina_id]);
+$stmt->execute($parametri);
 $stroski = $stmt->fetchAll();
 
-// Osnovni izračun skupnih stroškov in bilance po članih
-$skupni_znesek = 0.0;
-$placano_po_clanu = [];
-foreach ($clani as $c) {
-    $placano_po_clanu[(int) $c['id']] = 0.0;
-}
-foreach ($stroski as $st) {
-    $znesek = (float) $st['znesek'];
-    $skupni_znesek += $znesek;
-    $pid = (int) $st['placnik_id'];
-    if (!isset($placano_po_clanu[$pid])) {
-        $placano_po_clanu[$pid] = 0.0;
+$je_filtrirano = ($iskanje !== '' || $filter_kategorija > 0 || $filter_placnik > 0 || $sort_kljuc !== 'datum' || $smer !== 'desc');
+
+// Pomožne funkcije za povezave sortiranja v glavi tabele
+function povezava_sort_stroski(
+    int $skupina_id,
+    string $stolpec,
+    string $trenutni_sort,
+    string $trenutna_smer,
+    string $iskanje,
+    int $filter_kategorija,
+    int $filter_placnik
+): string {
+    $nova_smer = ($trenutni_sort === $stolpec && $trenutna_smer === 'asc') ? 'desc' : 'asc';
+    $params = ['id' => $skupina_id, 'sort' => $stolpec, 'smer' => $nova_smer];
+    if ($iskanje !== '') {
+        $params['iskanje'] = $iskanje;
     }
-    $placano_po_clanu[$pid] += $znesek;
+    if ($filter_kategorija > 0) {
+        $params['kategorija'] = $filter_kategorija;
+    }
+    if ($filter_placnik > 0) {
+        $params['placnik'] = $filter_placnik;
+    }
+    return 'skupina.php?' . http_build_query($params);
 }
-$stevilo_clanov = count($clani);
-$delez_na_clana = $stevilo_clanov > 0 ? $skupni_znesek / $stevilo_clanov : 0.0;
+
+function puscica_sort(string $stolpec, string $trenutni_sort, string $trenutna_smer): string {
+    if ($trenutni_sort !== $stolpec) {
+        return '';
+    }
+    return $trenutna_smer === 'asc' ? ' ▲' : ' ▼';
+}
 ?>
 <!DOCTYPE html>
 <html lang="sl">
@@ -244,7 +334,7 @@ $delez_na_clana = $stevilo_clanov > 0 ? $skupni_znesek / $stevilo_clanov : 0.0;
             </div>
             <div class="stat-kartica">
                 <span class="stat-label">Število stroškov</span>
-                <strong class="stat-vrednost"><?= count($stroski) ?></strong>
+                <strong class="stat-vrednost"><?= $stevilo_vseh_stroskov ?></strong>
             </div>
             <div class="stat-kartica">
                 <span class="stat-label">Delež na člana</span>
@@ -293,19 +383,89 @@ $delez_na_clana = $stevilo_clanov > 0 ? $skupni_znesek / $stevilo_clanov : 0.0;
         </section>
 
         <section class="kartica">
-            <h2>Seznam stroškov</h2>
+            <div class="sekcija-glava">
+                <h2>Seznam stroškov</h2>
+                <?php if ($iskanje !== '' || $filter_kategorija > 0 || $filter_placnik > 0): ?>
+                    <span class="rezultat-stevec">Prikazanih <?= count($stroski) ?> od <?= $stevilo_vseh_stroskov ?></span>
+                <?php endif; ?>
+            </div>
+
+            <form method="GET" action="skupina.php" class="obrazec-vrsta filter-vrsta" aria-label="Iskanje in sortiranje stroškov">
+                <input type="hidden" name="id" value="<?= $skupina_id ?>">
+                <div class="polje polje-siroko">
+                    <label for="iskanje">Iskanje</label>
+                    <input type="text" id="iskanje" name="iskanje" value="<?= htmlspecialchars($iskanje, ENT_QUOTES, 'UTF-8') ?>" placeholder="Naziv, kategorija ali plačnik...">
+                </div>
+                <div class="polje">
+                    <label for="filter_kategorija">Kategorija</label>
+                    <select id="filter_kategorija" name="kategorija">
+                        <option value="">Vse</option>
+                        <?php foreach ($kategorije as $k): ?>
+                            <option value="<?= (int) $k['id'] ?>" <?= (int) $k['id'] === $filter_kategorija ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($k['naziv'], ENT_QUOTES, 'UTF-8') ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="polje">
+                    <label for="filter_placnik">Plačnik</label>
+                    <select id="filter_placnik" name="placnik">
+                        <option value="">Vsi</option>
+                        <?php foreach ($clani as $c): ?>
+                            <option value="<?= (int) $c['id'] ?>" <?= (int) $c['id'] === $filter_placnik ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($c['ime'] . ' ' . $c['priimek'], ENT_QUOTES, 'UTF-8') ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="polje">
+                    <label for="sort">Sortiraj po</label>
+                    <select id="sort" name="sort">
+                        <option value="datum" <?= $sort_kljuc === 'datum' ? 'selected' : '' ?>>Datumu</option>
+                        <option value="naziv" <?= $sort_kljuc === 'naziv' ? 'selected' : '' ?>>Nazivu</option>
+                        <option value="kategorija" <?= $sort_kljuc === 'kategorija' ? 'selected' : '' ?>>Kategoriji</option>
+                        <option value="placnik" <?= $sort_kljuc === 'placnik' ? 'selected' : '' ?>>Plačniku</option>
+                        <option value="znesek" <?= $sort_kljuc === 'znesek' ? 'selected' : '' ?>>Znesku</option>
+                    </select>
+                </div>
+                <div class="polje">
+                    <label for="smer">Smer</label>
+                    <select id="smer" name="smer">
+                        <option value="desc" <?= $smer === 'desc' ? 'selected' : '' ?>>Padajoče</option>
+                        <option value="asc" <?= $smer === 'asc' ? 'selected' : '' ?>>Naraščajoče</option>
+                    </select>
+                </div>
+                <?php if ($je_filtrirano): ?>
+                    <div class="polje-gumb akcije">
+                        <a href="skupina.php?id=<?= $skupina_id ?>" class="gumb gumb-sekundarni">Počisti filtre</a>
+                    </div>
+                <?php endif; ?>
+            </form>
+
             <?php if (empty($stroski)): ?>
-                <p class="prazno-stanje">V tej skupini še ni zabeleženih stroškov.</p>
+                <p class="prazno-stanje">
+                    <?= ($iskanje !== '' || $filter_kategorija > 0 || $filter_placnik > 0) ? 'Noben strošek ne ustreza izbranim filtrom.' : 'V tej skupini še ni zabeleženih stroškov.' ?>
+                </p>
             <?php else: ?>
                 <div class="tabela-ovoj">
                     <table class="tabela">
                         <thead>
                             <tr>
-                                <th>Datum</th>
-                                <th>Naziv</th>
-                                <th>Kategorija</th>
-                                <th>Plačnik</th>
-                                <th>Znesek</th>
+                                <th>
+                                    <a href="<?= htmlspecialchars(povezava_sort_stroski($skupina_id, 'datum', $sort_kljuc, $smer, $iskanje, $filter_kategorija, $filter_placnik), ENT_QUOTES, 'UTF-8') ?>" class="sort-povezava">Datum<?= puscica_sort('datum', $sort_kljuc, $smer) ?></a>
+                                </th>
+                                <th>
+                                    <a href="<?= htmlspecialchars(povezava_sort_stroski($skupina_id, 'naziv', $sort_kljuc, $smer, $iskanje, $filter_kategorija, $filter_placnik), ENT_QUOTES, 'UTF-8') ?>" class="sort-povezava">Naziv<?= puscica_sort('naziv', $sort_kljuc, $smer) ?></a>
+                                </th>
+                                <th>
+                                    <a href="<?= htmlspecialchars(povezava_sort_stroski($skupina_id, 'kategorija', $sort_kljuc, $smer, $iskanje, $filter_kategorija, $filter_placnik), ENT_QUOTES, 'UTF-8') ?>" class="sort-povezava">Kategorija<?= puscica_sort('kategorija', $sort_kljuc, $smer) ?></a>
+                                </th>
+                                <th>
+                                    <a href="<?= htmlspecialchars(povezava_sort_stroski($skupina_id, 'placnik', $sort_kljuc, $smer, $iskanje, $filter_kategorija, $filter_placnik), ENT_QUOTES, 'UTF-8') ?>" class="sort-povezava">Plačnik<?= puscica_sort('placnik', $sort_kljuc, $smer) ?></a>
+                                </th>
+                                <th>
+                                    <a href="<?= htmlspecialchars(povezava_sort_stroski($skupina_id, 'znesek', $sort_kljuc, $smer, $iskanje, $filter_kategorija, $filter_placnik), ENT_QUOTES, 'UTF-8') ?>" class="sort-povezava">Znesek<?= puscica_sort('znesek', $sort_kljuc, $smer) ?></a>
+                                </th>
                                 <th>Akcije</th>
                             </tr>
                         </thead>
@@ -399,5 +559,6 @@ $delez_na_clana = $stevilo_clanov > 0 ? $skupni_znesek / $stevilo_clanov : 0.0;
             </form>
         </section>
     </main>
+    <script src="filtri.js"></script>
 </body>
 </html>

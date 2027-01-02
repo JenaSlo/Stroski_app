@@ -190,6 +190,46 @@ body.avtentikacija-stran {
     color: #1f2937;
 }
 
+.sekcija-glava {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+}
+
+.sekcija-glava h2 {
+    margin: 0;
+}
+
+.rezultat-stevec {
+    font-size: 13px;
+    color: #4b5563;
+    background-color: #f1f5f9;
+    padding: 4px 10px;
+    border-radius: 999px;
+}
+
+.filter-vrsta {
+    padding-bottom: 16px;
+    margin-bottom: 16px;
+    border-bottom: 1px solid #eee;
+}
+
+.sort-povezava {
+    color: #1f2937;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.sort-povezava:hover {
+    color: #28a745;
+    text-decoration: underline;
+}
+
 /* Obvestila */
 .napaka {
     color: #a71d2a;

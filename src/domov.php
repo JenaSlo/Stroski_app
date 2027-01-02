@@ -90,7 +90,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// READ: pridobi vse skupine, katerih član je prijavljeni uporabnik
+// Iskanje in sortiranje skupin (GET parametri + whitelist proti SQL injection)
+$iskanje = trim($_GET['iskanje'] ?? '');
+$sort_dovoljeni = [
+    'datum' => 's.ustvarjeno_ob',
+    'naziv' => 's.naziv',
+    'clani' => 'st_clanov',
+    'stroski' => 'st_stroskov',
+    'znesek' => 'skupni_znesek'
+];
+$sort_kljuc = $_GET['sort'] ?? 'datum';
+if (!array_key_exists($sort_kljuc, $sort_dovoljeni)) {
+    $sort_kljuc = 'datum';
+}
+$smer = strtolower($_GET['smer'] ?? 'desc') === 'asc' ? 'asc' : 'desc';
+$sql_sort = $sort_dovoljeni[$sort_kljuc];
+$sql_smer = $smer === 'asc' ? 'ASC' : 'DESC';
+
+$pogoji = ['c.uporabnik_id = :uid'];
+$parametri = ['uid' => $uporabnik_id];
+
+if ($iskanje !== '') {
+    $vzorec = '%' . $iskanje . '%';
+    $pogoji[] = "(s.naziv ILIKE :iskanje_naziv OR COALESCE(s.opis, '') ILIKE :iskanje_opis)";
+    $parametri['iskanje_naziv'] = $vzorec;
+    $parametri['iskanje_opis'] = $vzorec;
+}
+
+$where_sql = implode(' AND ', $pogoji);
+
+// READ: pridobi skupine, katerih član je prijavljeni uporabnik
 $stmt = $pdo->prepare(
     "SELECT
         s.id,
@@ -103,11 +132,30 @@ $stmt = $pdo->prepare(
         (SELECT COALESCE(SUM(st.znesek), 0) FROM Strosek st WHERE st.skupina_id = s.id) AS skupni_znesek
      FROM Skupina s
      INNER JOIN Clanstvo c ON c.skupina_id = s.id
-     WHERE c.uporabnik_id = :uid
-     ORDER BY s.ustvarjeno_ob DESC"
+     WHERE $where_sql
+     ORDER BY $sql_sort $sql_smer, s.id DESC"
 );
-$stmt->execute(['uid' => $uporabnik_id]);
+$stmt->execute($parametri);
 $skupine = $stmt->fetchAll();
+
+$je_filtrirano = ($iskanje !== '' || $sort_kljuc !== 'datum' || $smer !== 'desc');
+
+// Pomožna funkcija za povezave sortiranja v glavi tabele
+function povezava_sort_skupine(string $stolpec, string $trenutni_sort, string $trenutna_smer, string $iskanje): string {
+    $nova_smer = ($trenutni_sort === $stolpec && $trenutna_smer === 'asc') ? 'desc' : 'asc';
+    $params = ['sort' => $stolpec, 'smer' => $nova_smer];
+    if ($iskanje !== '') {
+        $params['iskanje'] = $iskanje;
+    }
+    return 'domov.php?' . http_build_query($params);
+}
+
+function puscica_sort(string $stolpec, string $trenutni_sort, string $trenutna_smer): string {
+    if ($trenutni_sort !== $stolpec) {
+        return '';
+    }
+    return $trenutna_smer === 'asc' ? ' ▲' : ' ▼';
+}
 ?>
 <!DOCTYPE html>
 <html lang="sl">
@@ -152,18 +200,57 @@ $skupine = $stmt->fetchAll();
 
         <section class="kartica">
             <h2>Moje skupine</h2>
+            <form method="GET" action="domov.php" class="obrazec-vrsta filter-vrsta" aria-label="Iskanje in sortiranje skupin">
+                <div class="polje polje-siroko">
+                    <label for="iskanje">Iskanje</label>
+                    <input type="text" id="iskanje" name="iskanje" value="<?= htmlspecialchars($iskanje, ENT_QUOTES, 'UTF-8') ?>" placeholder="Išči po nazivu ali opisu...">
+                </div>
+                <div class="polje">
+                    <label for="sort">Sortiraj po</label>
+                    <select id="sort" name="sort">
+                        <option value="datum" <?= $sort_kljuc === 'datum' ? 'selected' : '' ?>>Datumu nastanka</option>
+                        <option value="naziv" <?= $sort_kljuc === 'naziv' ? 'selected' : '' ?>>Nazivu</option>
+                        <option value="clani" <?= $sort_kljuc === 'clani' ? 'selected' : '' ?>>Številu članov</option>
+                        <option value="stroski" <?= $sort_kljuc === 'stroski' ? 'selected' : '' ?>>Številu stroškov</option>
+                        <option value="znesek" <?= $sort_kljuc === 'znesek' ? 'selected' : '' ?>>Skupnem znesku</option>
+                    </select>
+                </div>
+                <div class="polje">
+                    <label for="smer">Smer</label>
+                    <select id="smer" name="smer">
+                        <option value="desc" <?= $smer === 'desc' ? 'selected' : '' ?>>Padajoče</option>
+                        <option value="asc" <?= $smer === 'asc' ? 'selected' : '' ?>>Naraščajoče</option>
+                    </select>
+                </div>
+                <?php if ($je_filtrirano): ?>
+                    <div class="polje-gumb akcije">
+                        <a href="domov.php" class="gumb gumb-sekundarni">Počisti filtre</a>
+                    </div>
+                <?php endif; ?>
+            </form>
+
             <?php if (empty($skupine)): ?>
-                <p class="prazno-stanje">Trenutno nisi član nobene skupine. Ustvari prvo skupino zgoraj.</p>
+                <p class="prazno-stanje">
+                    <?= $iskanje !== '' ? 'Nobena skupina ne ustreza iskanju.' : 'Trenutno nisi član nobene skupine. Ustvari prvo skupino zgoraj.' ?>
+                </p>
             <?php else: ?>
                 <div class="tabela-ovoj">
                     <table class="tabela">
                         <thead>
                             <tr>
-                                <th>Naziv</th>
+                                <th>
+                                    <a href="<?= htmlspecialchars(povezava_sort_skupine('naziv', $sort_kljuc, $smer, $iskanje), ENT_QUOTES, 'UTF-8') ?>" class="sort-povezava">Naziv<?= puscica_sort('naziv', $sort_kljuc, $smer) ?></a>
+                                </th>
                                 <th>Opis</th>
-                                <th>Člani</th>
-                                <th>Stroški</th>
-                                <th>Skupaj</th>
+                                <th>
+                                    <a href="<?= htmlspecialchars(povezava_sort_skupine('clani', $sort_kljuc, $smer, $iskanje), ENT_QUOTES, 'UTF-8') ?>" class="sort-povezava">Člani<?= puscica_sort('clani', $sort_kljuc, $smer) ?></a>
+                                </th>
+                                <th>
+                                    <a href="<?= htmlspecialchars(povezava_sort_skupine('stroski', $sort_kljuc, $smer, $iskanje), ENT_QUOTES, 'UTF-8') ?>" class="sort-povezava">Stroški<?= puscica_sort('stroski', $sort_kljuc, $smer) ?></a>
+                                </th>
+                                <th>
+                                    <a href="<?= htmlspecialchars(povezava_sort_skupine('znesek', $sort_kljuc, $smer, $iskanje), ENT_QUOTES, 'UTF-8') ?>" class="sort-povezava">Skupaj<?= puscica_sort('znesek', $sort_kljuc, $smer) ?></a>
+                                </th>
                                 <th>Akcije</th>
                             </tr>
                         </thead>
@@ -194,5 +281,6 @@ $skupine = $stmt->fetchAll();
             <?php endif; ?>
         </section>
     </main>
+    <script src="filtri.js"></script>
 </body>
 </html>
